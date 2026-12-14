@@ -182,10 +182,13 @@ async def translate_to_english(text: str) -> str:
         # низкая температура: нужен предсказуемый перевод, а не творчество
         "temperature": 0.2,
         # запас для длинных сообщений (до 4000 символов с Nitro)
-        "max_tokens": 4000,
-        # перевод не требует «размышлений»: иначе модель тратит весь лимит
-        # токенов на reasoning и возвращает пустой content
-        "reasoning": {"enabled": False},
+        # лимит включает и reasoning-токены, поэтому с запасом
+        "max_tokens": 8000,
+        # перевод не требует долгих «размышлений»: иначе модель тратит лимит
+        # на reasoning и возвращает пустой content. Выключить нельзя
+        # (muse-ember: "Reasoning is mandatory"), поэтому минимальная глубина
+        # и без текста рассуждений в ответе.
+        "reasoning": {"effort": "low", "exclude": True},
     }
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
