@@ -28,7 +28,7 @@ TOKEN = os.getenv("DISCORD_BOT_TOKEN", "")
 # Ключ OpenRouter — задаётся переменной окружения в Railway, в коде его нет.
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 # Модель можно поменять переменной OPENROUTER_MODEL без правки кода.
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "qwen/qwen3.7-flash")
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "meta/muse-ember-1.1:free")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 # Каналы для перевода (пустой список = все каналы)
@@ -181,7 +181,11 @@ async def translate_to_english(text: str) -> str:
         ],
         # низкая температура: нужен предсказуемый перевод, а не творчество
         "temperature": 0.2,
-        "max_tokens": 1000,
+        # запас для длинных сообщений (до 4000 символов с Nitro)
+        "max_tokens": 4000,
+        # перевод не требует «размышлений»: иначе модель тратит весь лимит
+        # токенов на reasoning и возвращает пустой content
+        "reasoning": {"enabled": False},
     }
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
@@ -204,9 +208,17 @@ async def translate_to_english(text: str) -> str:
         raise RuntimeError(f"OpenRouter error: {str(data['error'])[:300]}")
 
     try:
-        return (data["choices"][0]["message"]["content"] or "").strip()
+        choice = data["choices"][0]
+        content = (choice["message"]["content"] or "").strip()
     except (KeyError, IndexError, TypeError) as exc:
         raise RuntimeError(f"Unexpected OpenRouter response shape: {str(data)[:300]}") from exc
+    if not content:
+        # в логи — почему пусто (length = упёрлись в max_tokens)
+        raise RuntimeError(
+            f"Empty translation: finish_reason={choice.get('finish_reason')}, "
+            f"usage={data.get('usage')}, input_chars={len(text)}"
+        )
+    return content
 
 
 def should_translate(message: discord.Message) -> bool:
