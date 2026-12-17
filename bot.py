@@ -165,6 +165,16 @@ def looks_broken(translated: str, original: str) -> bool:
     return False
 
 
+# Модель, которой нельзя выключить reasoning (узнаём по первому отказу)
+_REASONING_MODE = {"model": None}
+
+
+def _reasoning_setting() -> dict:
+    if _REASONING_MODE["model"] == OPENROUTER_MODEL:
+        return {"effort": "low", "exclude": True}
+    return {"effort": "none", "exclude": True}
+
+
 async def translate_to_english(text: str) -> str:
     """
     Возвращает перевод или бросает исключение. Никогда не возвращает
@@ -184,11 +194,11 @@ async def translate_to_english(text: str) -> str:
         # запас для длинных сообщений (до 4000 символов с Nitro)
         # лимит включает и reasoning-токены, поэтому с запасом
         "max_tokens": 8000,
-        # перевод не требует долгих «размышлений»: иначе модель тратит лимит
-        # на reasoning и возвращает пустой content. Выключить нельзя
-        # (muse-ember: "Reasoning is mandatory"), поэтому минимальная глубина
-        # и без текста рассуждений в ответе.
-        "reasoning": {"effort": "low", "exclude": True},
+        # перевод не требует «размышлений»: они тратят лимит и деньги
+        # (qwen с effort=low — ~900 скрытых токенов на фразу, без них — ~13).
+        # Некоторые модели выключить не дают (muse-ember: "Reasoning is
+        # mandatory") — тогда ниже повтор с минимальной глубиной.
+        "reasoning": _reasoning_setting(),
     }
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
@@ -200,12 +210,21 @@ async def translate_to_english(text: str) -> str:
     session = await get_session()
     timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
 
-    async with session.post(OPENROUTER_URL, json=payload, headers=headers, timeout=timeout) as resp:
-        body = await resp.text()
-        if resp.status != 200:
-            # текст ответа обрезаем — в логи, не в Discord
-            raise RuntimeError(f"OpenRouter HTTP {resp.status}: {body[:300]}")
-        data = json.loads(body)
+    async def _post():
+        async with session.post(OPENROUTER_URL, json=payload, headers=headers, timeout=timeout) as resp:
+            return resp.status, await resp.text()
+
+    status, body = await _post()
+    if status == 400 and "mandatory" in body.lower() and _REASONING_MODE["model"] != OPENROUTER_MODEL:
+        # модель не умеет без reasoning — запоминаем и повторяем с low
+        _REASONING_MODE["model"] = OPENROUTER_MODEL
+        print(f"Model {OPENROUTER_MODEL} requires reasoning - switching to effort=low")
+        payload["reasoning"] = _reasoning_setting()
+        status, body = await _post()
+    if status != 200:
+        # текст ответа обрезаем — в логи, не в Discord
+        raise RuntimeError(f"OpenRouter HTTP {status}: {body[:300]}")
+    data = json.loads(body)
 
     if "error" in data and data["error"]:
         raise RuntimeError(f"OpenRouter error: {str(data['error'])[:300]}")
